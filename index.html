@@ -1323,7 +1323,7 @@
 <script type="module">
   // Dynamic imports are caught below: a failed dependency must not leave
   // the loading veil up forever. Timed-out imports never start a late pond.
-  let startPond, SettingsPanel, radioGroup, createThingPage, floatsOrSinks, THINGS, reachUnderStatusBar, fullScreen, openedAsApp;
+  let startPond, SettingsPanel, radioGroup, createThingPage, floatsOrSinks, THINGS, reachUnderStatusBar, fullScreen, openedAsApp, keepOffline;
   let screenEdges = null;   // src/screen.js's hold on the canvas under an iPhone's status bar, once its module is here
 
   const veil = document.getElementById('veil');
@@ -1386,7 +1386,7 @@
     let importTimer;
     try {
       const modules = await Promise.race([
-        Promise.all([import('./src/main.js'), import('./src/settingsPanel.js'), import('./src/things.js'), import('./src/thingPage.js'), import('./src/screen.js')]),
+        Promise.all([import('./src/main.js'), import('./src/settingsPanel.js'), import('./src/things.js'), import('./src/thingPage.js'), import('./src/screen.js'), import('./src/offline.js')]),
         new Promise((_, reject) => { importTimer = setTimeout(() => reject(new Error('Module load timed out')), 30000); }),
       ]);
       ({ startPond } = modules[0]);
@@ -1394,6 +1394,7 @@
       ({ THINGS } = modules[2]);
       ({ createThingPage, floatsOrSinks } = modules[3]);
       ({ reachUnderStatusBar, fullScreen, openedAsApp } = modules[4]);
+      ({ keepOffline } = modules[5]);
     } finally {
       clearTimeout(importTimer);
     }
@@ -1669,7 +1670,15 @@
     updateEffects();
     // The Full screen page (src/screen.js): On and Off where the browser lets a page have the whole screen, and the F
     // key; opened from the Home Screen it has it already; Safari on an iPhone has no way for a page, so the page says
-    // the Home Screen's. Not remembered: only a press or a key may ask for full screen.
+    // the Home Screen's. Not remembered: only a press or a key may ask for full screen. The Home Screen's pond also
+    // keeps itself on the device to open with no connection (src/offline.js): its note says how that stands.
+    const OFFLINE_NOTES = {
+      none: () => '',
+      saving: ({ saved, total }) => ` It is saving itself to open with no connection${total ? `: ${Math.floor(100 * saved / total)}%` : ''}.`,
+      saved: () => ' It is saved on this device and opens with no connection.',
+      failed: () => ' It could not finish saving itself to open with no connection, and goes on when next opened.',
+    };
+    let offline = { state: 'none' };   // src/offline.js's report, once the pond is on the screen
     const SCREEN_NOTES = {
       available: 'The browser’s bars and the status bar put away, the pond to every edge. Escape, or Back on a phone, comes out of it; on a keyboard F goes in and out.',
       app: 'Opened from the Home Screen, the pond has the whole screen already.',
@@ -1682,7 +1691,7 @@
       const app = openedAsApp(), on = fullScreen.active, available = fullScreen.available;
       screenChoices.hidden = app || !available;
       showScreen(on ? 'on' : 'off');
-      screenNote.textContent = SCREEN_NOTES[app ? 'app' : available ? 'available' : 'homeScreen'];
+      screenNote.textContent = SCREEN_NOTES[app ? 'app' : available ? 'available' : 'homeScreen'] + (app ? OFFLINE_NOTES[offline.state](offline) : '');
       settings.setValue('screen', app || on ? 'On' : available ? 'Off' : 'Home Screen');
     }
     fullScreen.onChange(updateScreen);
@@ -1929,6 +1938,21 @@
     // iPhone takes its bars' colour from, and it takes it afresh as the page moves (src/screen.js refresh).
     veil.addEventListener('transitionend', () => { veil.hidden = true; screenEdges?.refresh(); }, { once: true });
     setTimeout(() => { if (!veil.hidden) { veil.hidden = true; screenEdges?.refresh(); } }, 1200);   // no transition (reduced motion) ends nothing
+    // Opened from the Home Screen, the pond keeps itself to open with no connection (src/offline.js). Its download
+    // starts once the veil has gone, never during start-up; the line over the strip says when the first copy starts
+    // and when it is whole, the Full screen page how it stands at any time.
+    setTimeout(() => {
+      let told = 'none';
+      offline = keepOffline((report) => {
+        offline = report;
+        updateScreen();
+        if (report.state === told) return;
+        if (report.state === 'saving') showHint('Saving the pond to open with no connection…');
+        else if (report.state === 'saved' && told === 'saving') showHint('Saved: the pond now opens with no connection.');
+        else if (report.state === 'failed') showHint('The pond could not finish saving itself. It goes on when next opened.');
+        told = report.state;
+      });
+    }, 1500);
     if (uiHidden) for (const el of document.querySelectorAll('.title, .controls, .stats, .menu-button, .reset-view, .cue')) el.hidden = true;
   }
 </script>
