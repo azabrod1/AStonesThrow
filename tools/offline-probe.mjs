@@ -28,7 +28,11 @@
 //   - With the server silent, the pond still opens, after the worker's
 //     patience and no longer.
 //   - A first copy that fails part-way says so, keeps what it saved, and is
-//     gone on with at the next opening: nothing saved is fetched again.
+//     gone on with at the next opening: nothing saved is fetched again. With
+//     no copy whole, the worker's patience fails nothing: a network slower
+//     than it is waited for.
+//   - Nothing is asked of any origin but the site's own and the fonts': the
+//     copy is the site's files, so anything else would be missing in the air.
 //   - A deploy: the new build's copy takes the place of the old, fetching
 //     only what changed (past the browser's stale copy of it), and with a
 //     connection a file always comes from the network, never the copy.
@@ -64,7 +68,7 @@ const hashOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const keptOf = (files) => [...files.keys()].filter((file) => !file.endsWith('.map') && file !== WORKER && file !== LIST).sort();
 
 // The network (the header).
-const network = { mode: 'up', deployed: new Map(), failing: new Set(), cacheControl: 'max-age=600', hits: new Map(), bytes: 0, held: new Set() };
+const network = { mode: 'up', deployed: new Map(), failing: new Set(), slow: new Map(), cacheControl: 'max-age=600', hits: new Map(), bytes: 0, held: new Set() };
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 const server = createServer((request, response) => {
   if (network.mode === 'refusing') { request.socket.destroy(); return; }
@@ -75,8 +79,10 @@ const server = createServer((request, response) => {
   const body = file === null || network.failing.has(file) ? undefined : network.deployed.get(file) ?? published.get(file);
   if (!body) { response.writeHead(network.failing.has(file) ? 500 : 404); response.end(); return; }
   network.bytes += body.length;
-  response.writeHead(200, { 'content-type': mime[path.extname(file)] ?? 'application/octet-stream', 'cache-control': network.cacheControl });
-  response.end(body);
+  setTimeout(() => {
+    response.writeHead(200, { 'content-type': mime[path.extname(file)] ?? 'application/octet-stream', 'cache-control': network.cacheControl });
+    response.end(body);
+  }, network.slow.get(file) ?? 0);   // a file's answer held back so many ms
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -91,6 +97,7 @@ function setNetwork(mode) {
 const browser = await launchBrowser(['--host-resolver-rules=MAP fonts.googleapis.com ~NOTFOUND, MAP fonts.gstatic.com ~NOTFOUND']);
 
 let latestFailures = [];   // the page last opened's, printed if the run fails
+const outside = [];        // every request, of any page, to an origin not the site's nor the fonts'
 /** A page in a context of its own: a browser's tab, or with `homeScreen` the Home Screen's app. Its failed requests are collected. */
 async function open({ homeScreen }) {
   const context = await browser.newContext({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1 });
@@ -103,6 +110,7 @@ async function open({ homeScreen }) {
   page.on('requestfailed', (request) => { if (request.url().startsWith(origin) && !request.url().endsWith(LIST) && !/abort|cancel/i.test(request.failure()?.errorText ?? '')) failures.push(`failed ${request.url().slice(origin.length)} (${request.failure()?.errorText})`); });
   page.on('response', (response) => { if (response.url().startsWith(origin) && response.status() >= 400) failures.push(`${response.status()} ${response.url().slice(origin.length)}`); });
   page.on('pageerror', (error) => failures.push(`page error: ${error.message}`));
+  page.on('request', (request) => { if (/^https?:/.test(request.url()) && !request.url().startsWith(origin) && !/^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(request.url())) outside.push(request.url()); });
   return { context, page, failures };
 }
 const started = (page) => page.waitForFunction(() => window.__pond && document.querySelector('#veil').classList.contains('gone'), null, { timeout: patience(120000) });
@@ -174,6 +182,16 @@ try {
       return { names: names.length, entries: names.length ? (await (await caches.open(names[0])).keys()).length : 0, whole: Boolean(whole) };
     });
     assert.deepEqual(partWay, { names: 1, entries: keptOf(published).length, whole: false }, 'the first opening should keep every file but the one that failed (and its list), and name no copy whole');
+    // No copy is whole, so nothing can answer in the network's place: an answer slower than the worker's patience still comes.
+    network.slow.set('credits.html', WORKER_PATIENCE + 1500);
+    const slow = await page.evaluate(async () => {
+      const begun = performance.now();
+      const response = await fetch('credits.html', { cache: 'reload' });
+      return { ok: response.ok, controlled: Boolean(navigator.serviceWorker.controller), waited: performance.now() - begun };
+    });
+    network.slow.clear();
+    assert.ok(slow.controlled, 'the worker does not answer for the page of a first opening');
+    assert.ok(slow.ok && slow.waited >= WORKER_PATIENCE + 1000, `with no copy, a slow answer was not waited for (${JSON.stringify(slow)})`);
     const firstOpening = new Set(network.hits.keys());
     network.failing.clear();
     network.hits.clear();
@@ -186,7 +204,7 @@ try {
     assert.ok(network.hits.get(lastSaved) >= 1, 'the file that failed was not fetched again');
     await context.close();
     network.cacheControl = 'max-age=600';
-    console.log('[offline-probe] a copy that failed part-way says so, and is gone on with');
+    console.log(`[offline-probe] a copy that failed part-way says so, and is gone on with; with none whole a slow network is waited for (${Math.round(slow.waited)} ms)`);
   }
 
   const { context, page, failures } = await open({ homeScreen: true });
@@ -235,6 +253,7 @@ try {
   assert.match(await page.title(), /\S/, 'the credits did not open with no connection');
   assert.deepEqual(failures, [], 'requests failed with no connection');
   assert.equal(network.hits.size, 0);
+  assert.deepEqual(outside, [], 'the page asks another origin for something no copy can hold');
   console.log(`[offline-probe] refused every request: the pond opens, and ${tour.shown} hours of every place, rain, snow and the credits`);
 
   // A network that never answers: the page waits the worker's patience for it, once, and no request after waits at all.

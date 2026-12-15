@@ -395,9 +395,10 @@ full screen, which only a press or a key may ask for):
   there is no network: a flight, a lake out of reach of a mast. A line over
   the strip says when the first copy starts and when it is whole, and the
   Full screen page says how it stands at any time. With a connection
-  everything still comes from the network, so the copy is never what a
-  connected visitor sees; each opening brings it up to the published build,
-  downloading only what changed. A browser's tab keeps nothing
+  everything still comes from the network as before; the copy answers only
+  when the network fails, or has sent nothing for four seconds as the page
+  opens (a plane's Wi-Fi with nothing behind it). Each opening brings the
+  copy up to the published build, downloading only what changed. A browser's tab keeps nothing
   (`src/offline.js`, `src/offlineWorker.js`).
 - Quality: Auto, Low, Medium or High.
 Auto starts on High everywhere and steps down by itself if the idle
