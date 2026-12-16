@@ -781,6 +781,12 @@
   .menu-seg button + button { border-left: 1px solid var(--line); }
   .menu-seg button[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .menu-note { margin: 9px 2px 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  /* A page's one action (the Full screen page's Save for offline). */
+  .menu-action {
+    display: block; width: 100%; min-height: 36px; margin-top: 11px; padding: 6px 14px; border: 0; border-radius: 999px;
+    background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .menu-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .menu-credit a { color: inherit; }
   /* A page of pictured choices (Location, Water, Weather): a thumbnail, the name and a line on it. */
   .menu-cards { display: grid; gap: 4px; }
@@ -1175,7 +1181,8 @@
       <div class="menu-note" id="view-note"></div>
     </div>
   </div>
-  <!-- Full screen (src/screen.js): On and Off where the browser lets a page have the screen; a line on the Home Screen's way where not (an iPhone). -->
+  <!-- Full screen (src/screen.js): On and Off where the browser lets a page have the screen; a line on the Home Screen's way where not (an iPhone).
+       Opened from the Home Screen, its button saves the pond on the device to open with no connection (src/offline.js). -->
   <div class="menu-page" data-page="screen" hidden>
     <div class="menu-head"><button type="button" class="menu-back" aria-label="Back"><span aria-hidden="true">&lsaquo;</span></button><h3>Full screen</h3></div>
     <div class="menu-field">
@@ -1184,6 +1191,7 @@
         <button type="button" role="radio" data-value="off">Off</button>
       </div>
       <div class="menu-note" id="screen-note" aria-live="polite"></div>
+      <button type="button" class="menu-action" id="offline-save" hidden>Save for offline</button>
     </div>
   </div>
   <div class="menu-page" data-page="water" hidden>
@@ -1670,15 +1678,24 @@
     updateEffects();
     // The Full screen page (src/screen.js): On and Off where the browser lets a page have the whole screen, and the F
     // key; opened from the Home Screen it has it already; Safari on an iPhone has no way for a page, so the page says
-    // the Home Screen's. Not remembered: only a press or a key may ask for full screen. The Home Screen's pond also
-    // keeps itself on the device to open with no connection (src/offline.js): its note says how that stands.
+    // the Home Screen's. Not remembered: only a press or a key may ask for full screen. The Home Screen's pond can also
+    // keep itself on the device to open with no connection (src/offline.js), once its button here asks it to: the
+    // button gives the copy's size, the note says how the saving stands, and the button is there again if it failed.
     const OFFLINE_NOTES = {
       none: () => '',
+      offered: () => ' Saved on this device, it also opens with no connection: on a flight, say.',
       saving: ({ saved, total }) => ` It is saving itself to open with no connection${total ? `: ${Math.floor(100 * saved / total)}%` : ''}.`,
       saved: () => ' It is saved on this device and opens with no connection.',
-      failed: () => ' It could not finish saving itself to open with no connection, and goes on when next opened.',
+      failed: () => ' It could not finish saving itself to open with no connection. It goes on when the connection is back, or when asked again.',
+    };
+    const OFFLINE_ASKS = {
+      offered: ({ megabytes }) => `Save for offline${megabytes ? ` (${megabytes} MB)` : ''}`,
+      failed: () => 'Try saving again',
     };
     let offline = { state: 'none' };   // src/offline.js's report, once the pond is on the screen
+    let askOffline = () => {};         // and its asking
+    const offlineButton = document.getElementById('offline-save');
+    offlineButton.addEventListener('click', () => askOffline());
     const SCREEN_NOTES = {
       available: 'The browser’s bars and the status bar put away, the pond to every edge. Escape, or Back on a phone, comes out of it; on a keyboard F goes in and out.',
       app: 'Opened from the Home Screen, the pond has the whole screen already.',
@@ -1692,6 +1709,9 @@
       screenChoices.hidden = app || !available;
       showScreen(on ? 'on' : 'off');
       screenNote.textContent = SCREEN_NOTES[app ? 'app' : available ? 'available' : 'homeScreen'] + (app ? OFFLINE_NOTES[offline.state](offline) : '');
+      const ask = app && OFFLINE_ASKS[offline.state];
+      offlineButton.hidden = !ask;
+      if (ask) offlineButton.textContent = ask(offline);
       settings.setValue('screen', app || on ? 'On' : available ? 'Off' : 'Home Screen');
     }
     fullScreen.onChange(updateScreen);
@@ -1938,12 +1958,13 @@
     // iPhone takes its bars' colour from, and it takes it afresh as the page moves (src/screen.js refresh).
     veil.addEventListener('transitionend', () => { veil.hidden = true; screenEdges?.refresh(); }, { once: true });
     setTimeout(() => { if (!veil.hidden) { veil.hidden = true; screenEdges?.refresh(); } }, 1200);   // no transition (reduced motion) ends nothing
-    // Opened from the Home Screen, the pond keeps itself to open with no connection (src/offline.js). Its download
-    // starts once the veil has gone, never during start-up; the line over the strip says when the first copy starts
-    // and when it is whole, the Full screen page how it stands at any time.
+    // Opened from the Home Screen and asked to (the Full screen page's button), the pond keeps itself to open with no
+    // connection (src/offline.js). Asked at an opening before, it goes on by itself, once the veil has gone and never
+    // during start-up; the line over the strip says when the first copy starts and when it is whole, the Full screen
+    // page how it stands at any time.
     setTimeout(() => {
       let told = 'none';
-      offline = keepOffline((report) => {
+      const keeper = keepOffline((report) => {
         offline = report;
         updateScreen();
         if (report.state === told) return;
@@ -1952,6 +1973,9 @@
         else if (report.state === 'failed') showHint('The pond could not finish saving itself. It goes on when next opened.');
         told = report.state;
       });
+      offline = keeper.report;
+      askOffline = keeper.ask;
+      updateScreen();
     }, 1500);
     if (uiHidden) for (const el of document.querySelectorAll('.title, .controls, .stats, .menu-button, .reset-view, .cue')) el.hidden = true;
   }

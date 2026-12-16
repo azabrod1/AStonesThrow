@@ -390,15 +390,18 @@ full screen, which only a press or a key may ask for):
   under the status bar (`src/screen.js` says how and why; `?bleed=` below).
 - With no connection: opened from the Home Screen (an iPhone's, an iPad's,
   Android's: wherever `src/screen.js` finds the page running as an installed
-  app), the pond keeps a whole copy of itself on the device, every place, hour and thing (some
-  50 MB, downloaded once the pond is on the screen), and opens from it when
-  there is no network: a flight, a lake out of reach of a mast. A line over
-  the strip says when the first copy starts and when it is whole, and the
-  Full screen page says how it stands at any time. With a connection
+  app), the Full screen page has a button, Save for offline, with the size
+  it will download (some 50 MB). Pressed, the pond keeps a whole copy of
+  itself on the device, every place, hour and thing, and opens from it when
+  there is no network: a flight, a lake out of reach of a mast. Nothing is
+  downloaded until it is pressed. A line over the strip says when the copy
+  starts and when it is whole, and the Full screen page says how it stands
+  at any time, with the button there again if it could not finish. With a connection
   everything still comes from the network as before; the copy answers only
   when the network fails, or has sent nothing for four seconds as the page
-  opens (a plane's Wi-Fi with nothing behind it). Each opening brings the
-  copy up to the published build, downloading only what changed. A browser's tab keeps nothing
+  opens (a plane's Wi-Fi with nothing behind it). Each opening after brings the
+  copy up to the published build, downloading only what changed, with nothing
+  more to press. A browser's tab keeps nothing and offers nothing
   (`src/offline.js`, `src/offlineWorker.js`).
 - Quality: Auto, Low, Medium or High.
 Auto starts on High everywhere and steps down by itself if the idle
@@ -2063,7 +2066,9 @@ farther out, so it rises into the view rather than filling its corner.
   decoding and performance checks still need a real device.
 - `node tools/offline-probe.mjs`, after `npm run site`, opens the published
   site as the Home Screen does and checks the copy it keeps of itself
-  (`src/offline.js`): that the copy is `_site/` byte for byte, less the
+  (`src/offline.js`): that nothing is kept until the Full screen page's
+  button is pressed, and that a copy once asked for is kept up with nothing
+  pressed; that the copy is `_site/` byte for byte, less the
   source maps; that with the server refusing every request the pond opens,
   and every place at every hour, rain, snow and the credits, with no request
   failing; that with the server silent it opens after the worker's patience;
@@ -2073,8 +2078,8 @@ farther out, so it rises into the view rather than filling its corner.
   file is the network's, never the copy's. A tab must keep nothing. Chromium
   only (Playwright's WebKit forgets a page's Cache at a navigation), so
   Safari's keeping is checked on a device: open the pond from its Home
-  Screen, wait for the Full screen page to say it is saved, and open it
-  again in airplane mode.
+  Screen, press Save for offline on the Full screen page, wait for it to
+  say it is saved, and open it again in airplane mode.
 - `node tools/foam-probe.mjs` runs the foam's bubble pattern on the CPU, with
   the constants read from the shader: each layer's median and spread and the
   bubbles' mean shade match what the shader fades them to, the clear
