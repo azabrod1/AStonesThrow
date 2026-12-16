@@ -29,10 +29,12 @@
 // published but the source maps and these two, each with the start of its
 // SHA-256, a hash of that list as the build's name, and the page's fonts;
 // and a <meta name="offline-worker"> in the page, which only the published
-// page has. The list is read back from _site/ once everything else is
-// written, so whatever is published is kept: there is no second list to keep
-// up. tools/offline-probe.mjs checks the copy against _site/ itself.
-import { cp, mkdir, rm, readFile, readdir, writeFile } from 'node:fs/promises';
+// page has, with the copy's size in megabytes for the page's button to give
+// before anything is downloaded. The list is read back from _site/ once
+// everything else is written, so whatever is published is kept: there is no
+// second list to keep up. tools/offline-probe.mjs checks the copy against
+// _site/ itself.
+import { cp, mkdir, rm, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { transform } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -107,15 +109,23 @@ const withPreloads = `${html.slice(0, afterLastPreload)}${preloads.join('\n')}\n
 // Rewrite both the import map and module preloads to the same published file, and name the worker (the header).
 const manifestLink = '<link rel="manifest" href="manifest.webmanifest">';
 if (!withPreloads.includes(manifestLink)) throw new Error('index.html no longer links manifest.webmanifest: the worker cannot be named beside it');
+/** The files the copy keeps, as _site/ stands, in order: every one but the source maps. */
+async function keptPaths() {
+  const entries = await readdir(siteDirectory, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isFile() && !entry.name.endsWith('.map')).map((entry) => path.join(entry.parentPath, entry.name)).sort();
+}
+// The copy's size goes into the page, which is one of its files: so it is taken before the page is written, in whole
+// megabytes, which the page's own few bytes more or less do not change.
+let megabytes = 0;
+for (const filePath of await keptPaths()) megabytes += (await stat(filePath)).size / 1e6;
 await writeFile(htmlPath, withPreloads.replaceAll(cdnPrefix, './vendor/three/').replaceAll('build/three.module.js', 'build/three.module.min.js')
-  .replace(manifestLink, `${manifestLink}\n<meta name="offline-worker" content="${WORKER}">`));
+  .replace(manifestLink, `${manifestLink}\n<meta name="offline-worker" content="${WORKER}" data-megabytes="${Math.round(megabytes)}">`));
 // The list and the worker, last: the list is the site as written.
 const keptFiles = {};
 let keptBytes = 0;
-for (const entry of (await readdir(siteDirectory, { recursive: true, withFileTypes: true })).sort((one, other) => path.join(one.parentPath, one.name) < path.join(other.parentPath, other.name) ? -1 : 1)) {
-  if (!entry.isFile() || entry.name.endsWith('.map')) continue;
-  const bytes = await readFile(path.join(entry.parentPath, entry.name));
-  keptFiles[path.relative(siteDirectory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')] = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_LENGTH);
+for (const filePath of await keptPaths()) {
+  const bytes = await readFile(filePath);
+  keptFiles[path.relative(siteDirectory, filePath).split(path.sep).join('/')] = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_LENGTH);
   keptBytes += bytes.length;
 }
 const fonts = /<link rel="stylesheet" href="(https:\/\/fonts\.googleapis\.com\/[^"]+)">/.exec(html)?.[1].replaceAll('&amp;', '&') ?? null;

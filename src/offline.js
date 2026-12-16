@@ -1,22 +1,29 @@
 // Playing with no connection: the page's side of it. Opened from the Home
-// Screen (src/screen.js openedAsApp), the published pond keeps a whole copy
-// of itself on the device, every place, hour and thing, and opens from it
-// when there is no network: a flight, a lake out of reach of a mast. This
-// saves the copy and reports how the saving goes; the service worker
+// Screen (src/screen.js openedAsApp) and asked to, the published pond keeps a
+// whole copy of itself on the device, every place, hour and thing, and opens
+// from it when there is no network: a flight, a lake out of reach of a mast.
+// This saves the copy and reports how the saving goes; the service worker
 // (src/offlineWorker.js) answers from it, and says when.
 //
-// Only the Home Screen's pond keeps itself: a visit in a browser's tab
-// downloads what it shows and no more, where the copy is every sky's photo
-// (some 50 MB), and an iPhone or iPad can empty a tab's storage after a week
-// unvisited but never a Home Screen app's. And only the published site does:
+// Only the Home Screen's pond can keep itself (an iPhone or iPad can empty a
+// tab's storage after a week unvisited but never a Home Screen app's), and
+// only once it is asked to: the copy is every sky's photo, some 50 MB, which
+// is not taken unasked, least of all over a phone's data. The asking is the
+// Full screen page's button (index.html), and what remembers it is the
+// worker's registration itself: where the site has one, the copy is kept up
+// at every opening with nothing pressed, as is a copy from before there was
+// any asking. Until then nothing is registered and no cache is opened: the
+// look for a registration makes nothing, where caches.open would make the
+// very cache it looked for. And only the published site keeps itself:
 // the build (tools/build-site.mjs) writes the worker, lists the site in
 // offline.json ({ build, files: { path: hash }, fonts }: every file published
 // but the source maps, each with the start of its SHA-256; `build` a hash of
 // the list; `fonts` the page's Google Fonts stylesheet) and names the worker
-// in the page (<meta name="offline-worker">), so local development and the
-// tools' frames are never answered from a copy.
+// in the page (<meta name="offline-worker">, with the copy's size for the
+// button to give), so local development and the tools' frames are never
+// answered from a copy.
 //
-// Saving, once the pond is on the screen and at each opening after: the
+// Saving, once it is asked for and at each opening after: the
 // list is fetched; if its build is not the one kept, every file is put in a
 // cache named for the build, its bytes checked against the list's hash (so
 // the copy is one build's, whatever the browser's or the host's caches still
@@ -37,13 +44,15 @@
 // page with no connection is then set in the device's own faces.
 //
 // The states, in keepOffline's report:
-//   'none'    not kept here: a browser's tab, local development, a browser
-//             without service workers, or not yet begun
+//   'none'    cannot be kept here: a browser's tab, local development, a
+//             browser without service workers; or not yet looked
+//   'offered' can be, and has not been asked for: `megabytes` is its size
 //   'saving'  the first copy is downloading: `saved` of `total` files so far
 //   'saved'   a whole copy is on the device. It stays so while a later
 //             build's downloads behind it.
 //   'failed'  the first copy could not be finished. What was saved is kept;
-//             it goes on when the connection returns, or at the next opening.
+//             it goes on when the connection returns, when the pond comes
+//             back to the front, when asked again, or at the next opening.
 import { openedAsApp } from './screen.js';
 
 // The copy's names, src/offlineWorker.js's too: change both.
@@ -158,15 +167,19 @@ async function saveBuild(list, onFile) {
 }
 
 /**
- * Keep the pond on this device if it was opened from the Home Screen (the
- * header). Returns the report, { state, saved, total }, which it keeps up to
- * date, calling `onChange(report)` at each change. Call it once the pond is
- * on the screen: the download is not start-up's.
+ * Keep the pond on this device, where it was opened from the Home Screen and
+ * has been asked to (the header). Returns { report, ask }: the report,
+ * { state, saved, total, megabytes }, which it keeps up to date, calling
+ * `onChange(report)` at each change; and `ask()`, the person's asking, which
+ * begins the saving where it is 'offered' and tries again where it 'failed'.
+ * Call it once the pond is on the screen: the download is not start-up's.
  */
 export function keepOffline(onChange = () => {}) {
-  const report = { state: 'none', saved: 0, total: 0 };
-  const worker = document.querySelector('meta[name="offline-worker"]')?.content;
-  if (!worker || !('serviceWorker' in navigator) || !('caches' in window) || !openedAsApp()) return report;
+  const report = { state: 'none', saved: 0, total: 0, megabytes: 0 };
+  const named = document.querySelector('meta[name="offline-worker"]');
+  const worker = named?.content;
+  if (!worker || !('serviceWorker' in navigator) || !('caches' in window) || !openedAsApp()) return { report, ask() {} };
+  report.megabytes = Number(named.dataset.megabytes) || 0;
   const set = (state, saved = report.saved, total = report.total) => {
     if (report.state === state && report.saved === saved && report.total === total) return;
     Object.assign(report, { state, saved, total });
@@ -199,10 +212,20 @@ export function keepOffline(onChange = () => {}) {
       saving = false;
     }
   }
-  save();
-  window.addEventListener('online', () => { if (report.state === 'failed') save(); });
-  // Asks the browser not to clear the copy when the device runs short of room. Safari and Chrome answer from what
-  // they know of the page (a Home Screen app is granted it) and ask the person nothing; Firefox asks.
-  navigator.storage?.persist?.().catch(() => {});
-  return report;
+  const again = () => { if (report.state === 'failed') save(); };
+  window.addEventListener('online', again);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) again(); });   // put away mid-download, a device stops the page's requests
+  // Asked at an opening before? The look makes nothing (the header).
+  navigator.serviceWorker.getRegistration(site).then((registration) => { if (registration) save(); else set('offered'); }, () => set('offered'));
+  return {
+    report,
+    ask() {
+      if (report.state !== 'offered' && report.state !== 'failed') return;
+      // Asks the browser not to clear the copy when the device runs short of room. Safari and Chrome answer from what
+      // they know of the page (a Home Screen app is granted it) and ask the person nothing; Firefox asks.
+      navigator.storage?.persist?.().catch(() => {});
+      set('saving', 0, 0);   // said at once: the list, and so the count, is still to come
+      save();
+    },
+  };
 }

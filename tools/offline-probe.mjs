@@ -16,12 +16,18 @@
 // some files changed and offline.json, the build's list, with them).
 //
 // What it checks:
-//   - A browser's tab keeps nothing: no worker is registered there.
+//   - A browser's tab keeps nothing: no worker is registered there, and
+//     nothing offers to.
 //   - Opened from the Home Screen (navigator.standalone, as screen-probe
-//     fakes it), the pond saves itself and says so on the Full screen page.
+//     fakes it), the pond keeps nothing either until it is asked: no worker,
+//     no cache. The Full screen page's button asks, pressed once here through
+//     the menu as a finger would, and gives the copy's size.
+//   - Asked, the pond saves itself and says so on the Full screen page.
 //     The copy is _site/ itself, walked here and not read from the build's
 //     list: every file but the source maps, the worker and the list, byte
-//     for byte.
+//     for byte. What remembers the asking is the worker's registration: with
+//     the page's own storage emptied, a copy is still gone on with and still
+//     follows a deploy, nothing pressed.
 //   - With the server refusing, the pond opens from the copy, and so does
 //     every place at every hour, rain, snow, a throw and the credits: no
 //     request fails. It opens with the page's parameters too.
@@ -143,6 +149,15 @@ async function until(page, check, argument, what, timeout = patience(180000)) {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
+/** What the device keeps of the pond: its worker's registrations and its caches. */
+const keptOn = (page) => page.evaluate(async () => ({ workers: (await navigator.serviceWorker.getRegistrations()).length, caches: (await caches.keys()).filter((name) => name.startsWith('stone-pond-')) }));
+/** Waits for the Full screen page's button to offer the saving. */
+const offered = (page) => page.waitForFunction(() => !document.getElementById('offline-save').hidden, null, { timeout: patience(60000) });
+/** Asks for the copy: the button's press (through the menu, once, in the first opening below). */
+async function ask(page) {
+  await offered(page);
+  await page.evaluate(() => document.getElementById('offline-save').click());
+}
 /** The page's report of its copy: the Full screen page's note. */
 const screenNote = (page) => page.evaluate(() => document.getElementById('screen-note').textContent);
 const saved = (page) => page.waitForFunction(() => document.getElementById('screen-note').textContent.includes('saved on this device'), null, { timeout: patience(180000) });
@@ -173,7 +188,11 @@ function assertCopyIs(copy, files, what) {
 try {
   // Local development has no worker to register: the page names one only as published.
   assert.ok(!(await readFile(path.join(siteDirectory, '../index.html'), 'utf8')).includes('offline-worker'), 'the source page names a worker: only the build may');
-  assert.ok(published.get('index.html').toString().includes(`<meta name="offline-worker" content="${WORKER}">`), 'the published page does not name its worker');
+  const named = new RegExp(`<meta name="offline-worker" content="${WORKER}" data-megabytes="(\\d+)">`).exec(published.get('index.html').toString());
+  assert.ok(named, 'the published page does not name its worker');
+  const megabytes = Number(named[1]);
+  const copyBytes = keptOf(published).reduce((sum, file) => sum + published.get(file).length, 0);
+  assert.ok(Math.abs(megabytes - copyBytes / 1e6) <= 1, `the page gives the copy as ${megabytes} MB, and it is ${(copyBytes / 1e6).toFixed(1)}`);
 
   // A browser's tab keeps nothing.
   {
@@ -181,7 +200,8 @@ try {
     await page.goto(home);
     await started(page);
     await page.waitForTimeout(3000);   // past the page's own wait before it would register (index.html)
-    assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0, 'a tab registered the worker');
+    assert.deepEqual(await keptOn(page), { workers: 0, caches: [] }, 'a tab kept something');
+    assert.equal(await page.evaluate(() => document.getElementById('offline-save').hidden), true, 'a tab offers to save the pond');
     assert.deepEqual(failures, []);
     await context.close();
     console.log('[offline-probe] a tab keeps nothing');
@@ -197,7 +217,18 @@ try {
     await playFonts(context);
     await page.goto(home);
     await started(page);
+    // Not asked, the Home Screen's pond keeps nothing: it offers, and waits.
+    await offered(page);
+    await page.waitForTimeout(1500);   // time for anything it should not have begun
+    assert.deepEqual(await keptOn(page), { workers: 0, caches: [] }, 'the Home Screen\'s pond kept something before it was asked');
+    assert.match(await screenNote(page), /Saved on this device, it also opens with no connection/);
+    // Asked as a finger would: Settings, Full screen, the button, which gives the copy's size.
+    await page.click('#menu-button');
+    await page.click('.menu-tier[data-open="screen"]');
+    assert.equal(await page.textContent('#offline-save'), `Save for offline (${megabytes} MB)`);
+    await page.click('#offline-save');
     await page.waitForFunction(() => document.getElementById('screen-note').textContent.includes('could not finish saving'), null, { timeout: patience(120000) });
+    assert.equal(await page.evaluate(() => { const button = document.getElementById('offline-save'); return button.hidden ? null : button.textContent; }), 'Try saving again', 'a copy that failed does not offer to try again');
     const partWay = await page.evaluate(async () => {
       const names = (await caches.keys()).filter((name) => name.startsWith('stone-pond-build-'));
       const whole = await (await caches.open('stone-pond-current')).match(new URL('offline-current', document.baseURI).href);
@@ -217,6 +248,7 @@ try {
     const firstOpening = new Set(network.hits.keys());
     network.failing.clear();
     network.hits.clear();
+    await page.evaluate(() => localStorage.clear());   // the asking is the worker's registration, not the page's to forget
     await page.reload();
     await started(page);
     await saved(page);
@@ -238,13 +270,14 @@ try {
     setNetwork('up');
     await context.close();
     network.cacheControl = 'max-age=600';
-    console.log(`[offline-probe] a copy that failed part-way says so, and is gone on with, its fonts kept by the time it is saved; with none whole a slow network is waited for (${Math.round(slow.waited)} ms)`);
+    console.log(`[offline-probe] the Home Screen's pond keeps nothing until its button (${megabytes} MB) is pressed; a copy that failed part-way says so, and is gone on with, its fonts kept by the time it is saved; with none whole a slow network is waited for (${Math.round(slow.waited)} ms)`);
   }
 
   const { context, page, failures } = await open({ homeScreen: true });
   await page.goto(home);
   await started(page);
   assert.match(await screenNote(page), /Opened from the Home Screen/);
+  await ask(page);
   await saved(page);
   assertCopyIs(await copyOf(page), published, 'the first copy');
   assert.deepEqual(failures, []);
@@ -314,6 +347,7 @@ try {
   network.deployed = deployed;
   network.hits.clear();
   network.bytes = 0;
+  await page.evaluate(() => localStorage.clear());   // nothing pressed, nothing remembered by the page: the deploy is still followed
   await page.goto(home);
   await started(page);
   await until(page, async ({ scope, build }) => {
