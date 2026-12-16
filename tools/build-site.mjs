@@ -21,14 +21,29 @@
 // module preloads stay as they are; template strings are kept as written, so
 // the shaders' text, which the browsers' shader caches are keyed on, is the
 // source's.
+//
+// What lets the Home Screen's pond open with no connection is written here
+// too (src/offline.js says how it is used): sw.js, the site's service worker
+// (src/offlineWorker.js, not published under src/, where nothing loads it);
+// offline.json, the list of the build, { build, files, fonts }: every file
+// published but the source maps and these two, each with the start of its
+// SHA-256, a hash of that list as the build's name, and the page's fonts;
+// and a <meta name="offline-worker"> in the page, which only the published
+// page has. The list is read back from _site/ once everything else is
+// written, so whatever is published is kept: there is no second list to keep
+// up. tools/offline-probe.mjs checks the copy against _site/ itself.
 import { cp, mkdir, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import { transform } from 'esbuild';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SITE_FILES = ['index.html', 'credits.html', 'manifest.webmanifest', 'src', 'assets'];
-const UNPUBLISHED = /\.hdr$/;
+const UNPUBLISHED = /\.hdr$|[\\/]src[\\/]offlineWorker\.js$/;
+const WORKER = 'sw.js';
+const OFFLINE_LIST = 'offline.json';
+const HASH_LENGTH = 20;   // hex digits of a file's SHA-256 in the list (src/offline.js checks as many)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const siteDirectory = path.join(root, '_site');
@@ -89,6 +104,23 @@ const preloads = [...modules, 'vendor/three/build/three.core.min.js', 'vendor/th
 const lastPreload = html.lastIndexOf('<link rel="modulepreload"');
 const afterLastPreload = html.indexOf('\n', lastPreload) + 1;
 const withPreloads = `${html.slice(0, afterLastPreload)}${preloads.join('\n')}\n${html.slice(afterLastPreload)}`;
-// Rewrite both the import map and module preloads to the same published file.
-await writeFile(htmlPath, withPreloads.replaceAll(cdnPrefix, './vendor/three/').replaceAll('build/three.module.js', 'build/three.module.min.js'));
-console.log(`[site] ${SITE_FILES.join(', ')} -> _site/; ${preloaded.size + preloads.length} module preloads; ${ownModules.length} modules minified, ${Math.round(sourceBytes / 1024)} KB -> ${Math.round(minifiedBytes / 1024)} KB`);
+// Rewrite both the import map and module preloads to the same published file, and name the worker (the header).
+const manifestLink = '<link rel="manifest" href="manifest.webmanifest">';
+if (!withPreloads.includes(manifestLink)) throw new Error('index.html no longer links manifest.webmanifest: the worker cannot be named beside it');
+await writeFile(htmlPath, withPreloads.replaceAll(cdnPrefix, './vendor/three/').replaceAll('build/three.module.js', 'build/three.module.min.js')
+  .replace(manifestLink, `${manifestLink}\n<meta name="offline-worker" content="${WORKER}">`));
+// The list and the worker, last: the list is the site as written.
+const keptFiles = {};
+let keptBytes = 0;
+for (const entry of (await readdir(siteDirectory, { recursive: true, withFileTypes: true })).sort((one, other) => path.join(one.parentPath, one.name) < path.join(other.parentPath, other.name) ? -1 : 1)) {
+  if (!entry.isFile() || entry.name.endsWith('.map')) continue;
+  const bytes = await readFile(path.join(entry.parentPath, entry.name));
+  keptFiles[path.relative(siteDirectory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')] = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_LENGTH);
+  keptBytes += bytes.length;
+}
+const fonts = /<link rel="stylesheet" href="(https:\/\/fonts\.googleapis\.com\/[^"]+)">/.exec(html)?.[1].replaceAll('&amp;', '&') ?? null;
+const build = createHash('sha256').update(JSON.stringify(keptFiles)).digest('hex').slice(0, 12);
+await writeFile(path.join(siteDirectory, OFFLINE_LIST), JSON.stringify({ build, files: keptFiles, fonts }));
+const worker = await transform(await readFile(path.join(root, 'src/offlineWorker.js'), 'utf8'), { loader: 'js', minify: true, legalComments: 'none' });
+await writeFile(path.join(siteDirectory, WORKER), worker.code);
+console.log(`[site] ${SITE_FILES.join(', ')} -> _site/; ${preloaded.size + preloads.length} module preloads; ${ownModules.length} modules minified, ${Math.round(sourceBytes / 1024)} KB -> ${Math.round(minifiedBytes / 1024)} KB; ${OFFLINE_LIST} lists ${Object.keys(keptFiles).length} files, ${(keptBytes / 1e6).toFixed(1)} MB (build ${build})`);
