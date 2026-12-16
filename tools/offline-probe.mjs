@@ -33,12 +33,16 @@
 //     than it is waited for.
 //   - Nothing is asked of any origin but the site's own and the fonts': the
 //     copy is the site's files, so anything else would be missing in the air.
+//   - The fonts are kept by the time the page says it is saved, and with the
+//     server refusing the page's stylesheet and its font files are the copy's.
 //   - A deploy: the new build's copy takes the place of the old, fetching
 //     only what changed (past the browser's stale copy of it), and with a
 //     connection a file always comes from the network, never the copy.
 //
 // The fonts' hosts are made unknown to the browser, so the probe needs no
-// network and the fonts' failing is part of every run.
+// network and the fonts' failing is part of every run. One opening is played
+// them instead (playFonts): the one whose files may not come from the
+// browser's own cache anyway, which a context with a route has none of.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -92,6 +96,23 @@ function setNetwork(mode) {
   server.closeAllConnections();   // kept-alive sockets would go on answering as before
   for (const socket of network.held) socket.destroy();
   network.held.clear();
+}
+
+// The fonts' hosts, played to a context: a stylesheet naming two files, each slow to come (a 'saved' that did not wait
+// for them would be said without them), and nothing unless the network is up. The files are no fonts: nothing is set in them.
+const FONT_FILES = ['https://fonts.gstatic.com/s/probe/one.woff2', 'https://fonts.gstatic.com/s/probe/two.woff2'];
+const FONT_SHEET = FONT_FILES.map((fontFile, index) => `@font-face { font-family: "Probe ${index}"; src: url(${fontFile}) format("woff2"); }`).join('\n');
+const FONT_DELAY = 1000;
+const fontSheetAddress = new URL(JSON.parse(published.get(LIST)).fonts).href;
+async function playFonts(context) {
+  await context.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, async (route) => {
+    try {
+      if (network.mode !== 'up') { await route.abort('internetdisconnected'); return; }
+      const sheet = new URL(route.request().url()).hostname === 'fonts.googleapis.com';
+      if (!sheet) await new Promise((resolve) => { setTimeout(resolve, FONT_DELAY); });
+      await route.fulfill({ status: 200, contentType: sheet ? 'text/css; charset=utf-8' : 'font/woff2', headers: { 'access-control-allow-origin': '*' }, body: sheet ? FONT_SHEET : 'no font' });
+    } catch { /* the context closed with the request still out */ }
+  });
 }
 
 const browser = await launchBrowser(['--host-resolver-rules=MAP fonts.googleapis.com ~NOTFOUND, MAP fonts.gstatic.com ~NOTFOUND']);
@@ -173,6 +194,7 @@ try {
     network.cacheControl = 'no-store';
     network.failing.add(lastSaved);
     const { context, page } = await open({ homeScreen: true });
+    await playFonts(context);
     await page.goto(home);
     await started(page);
     await page.waitForFunction(() => document.getElementById('screen-note').textContent.includes('could not finish saving'), null, { timeout: patience(120000) });
@@ -202,9 +224,21 @@ try {
     const again = [...network.hits.keys()].filter((file) => file.startsWith('assets/sky/') && firstOpening.has(file) && !/lakeside|meadow/.test(file));   // but the opening sky, which the page asks for itself
     assert.deepEqual(again, [], 'the second opening fetched skies the first had saved');
     assert.ok(network.hits.get(lastSaved) >= 1, 'the file that failed was not fetched again');
+    // 'saved' is the fonts' too, and with no connection the page's stylesheet and its files are the copy's.
+    const fontsKept = await page.evaluate(async () => (await (await caches.open('stone-pond-fonts')).keys()).map((request) => request.url).sort());
+    assert.deepEqual(fontsKept, [fontSheetAddress, ...FONT_FILES].sort(), 'the page said it was saved without its fonts');
+    setNetwork('refusing');
+    await page.reload();
+    await started(page);
+    const fontsShown = await page.evaluate(async (fontFiles) => ({
+      sheets: [...document.querySelectorAll('link[rel="stylesheet"]')].filter((link) => link.href.startsWith('https://fonts.googleapis.com/')).map((link) => Boolean(link.sheet)),
+      files: await Promise.all(fontFiles.map((fontFile) => fetch(fontFile).then((response) => response.ok, () => false))),
+    }), FONT_FILES);
+    assert.deepEqual(fontsShown, { sheets: [true], files: [true, true] }, 'with no connection the fonts were not the copy\'s');
+    setNetwork('up');
     await context.close();
     network.cacheControl = 'max-age=600';
-    console.log(`[offline-probe] a copy that failed part-way says so, and is gone on with; with none whole a slow network is waited for (${Math.round(slow.waited)} ms)`);
+    console.log(`[offline-probe] a copy that failed part-way says so, and is gone on with, its fonts kept by the time it is saved; with none whole a slow network is waited for (${Math.round(slow.waited)} ms)`);
   }
 
   const { context, page, failures } = await open({ homeScreen: true });
