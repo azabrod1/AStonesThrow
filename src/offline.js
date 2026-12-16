@@ -30,6 +30,12 @@
 // long as the pond is open, where a browser stops a worker when it likes and
 // an installing that fails must begin again.
 //
+// The fonts (the Google Fonts stylesheet the page links and the files it
+// names) are kept in a cache of their own, the stylesheet last, so that one
+// kept names only files that are. They go in beside the files and 'saved'
+// waits for them, though not for long: their failing fails nothing, and the
+// page with no connection is then set in the device's own faces.
+//
 // The states, in keepOffline's report:
 //   'none'    not kept here: a browser's tab, local development, a browser
 //             without service workers, or not yet begun
@@ -51,6 +57,7 @@ const HASH_LENGTH = 20;      // hex digits of SHA-256 the list gives for a file 
 const LANES = 4;             // files fetched at once
 const TRIES = 3;             // at one file, before the copy is given up until the connection returns
 const TRY_AGAIN_AFTER = 4000;   // ms between them
+const FONT_PATIENCE = 15000; // ms 'saved' waits for the fonts once the files are in; they go on behind it after
 
 const site = new URL('./', document.baseURI).href;   // the site's folder: the worker's scope
 const CURRENT_KEY = new URL('offline-current', site).href;
@@ -178,12 +185,14 @@ export function keepOffline(onChange = () => {}) {
       const answer = await fetch(new URL(LIST, site), { cache: 'no-cache', headers: { [SAVING]: '1' } });
       if (!answer.ok) throw new Error(`${LIST}: ${answer.status}`);
       const list = await answer.json();
+      const fonts = saveFonts(list.fonts).catch(() => {});   // beside the files, and whether or not those all come
       if (list.build !== kept) {
         if (!kept) set('saving', 0, Object.keys(list.files).length);
         await saveBuild(list, (saved, total) => { if (!kept) set('saving', saved, total); });
+        await Promise.race([fonts, pause(FONT_PATIENCE)]);   // 'saved' is the fonts' too
         set('saved');
       }
-      await saveFonts(list.fonts).catch(() => {});
+      await fonts;
     } catch {
       if (!kept) set('failed');   // with a whole copy kept, a newer one waits for the next opening
     } finally {

@@ -2067,7 +2067,8 @@ farther out, so it rises into the view rather than filling its corner.
   source maps; that with the server refusing every request the pond opens,
   and every place at every hour, rain, snow and the credits, with no request
   failing; that with the server silent it opens after the worker's patience;
-  that a first copy cut short is gone on with, not begun again; that a deploy
+  that a first copy cut short is gone on with, not begun again; that the
+  fonts are kept by the time the page says it is saved; that a deploy
   replaces the copy fetching only what changed; and that with a connection a
   file is the network's, never the copy's. A tab must keep nothing. Chromium
   only (Playwright's WebKit forgets a page's Cache at a navigation), so
